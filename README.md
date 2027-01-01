@@ -44,6 +44,7 @@ Variáveis de ambiente:
 |----------|-----|
 | `ACCESS_MODE` | Modo inicial (`local` / `remote`). Padrão `local` |
 | `STATE_FILE` | Onde o modo escolhido pela CLI é salvo. Padrão `/app/data/state.json` — monte um volume em `/app/data` para sobreviver a redeploy |
+| `CF_TURN_KEY_ID` / `CF_TURN_API_TOKEN` | Cloudflare TURN (recomendado): ID e secret da chave criada em Realtime → TURN Server. O servidor gera credenciais temporárias e as renova sozinho. Tem prioridade sobre `TURN_*`, que ficam como reserva se a API falhar |
 | `TURN_URLS` | Ex.: `turn:turn.seudominio.com:3478?transport=udp,turn:turn.seudominio.com:3478?transport=tcp` |
 | `TURN_SECRET` | `static-auth-secret` do coturn (gera credenciais temporárias) |
 | `TURN_USERNAME` / `TURN_CREDENTIAL` | Alternativa: credenciais fixas (provedor gerenciado) |
