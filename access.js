@@ -23,6 +23,16 @@ const TURN_SECRET = process.env.TURN_SECRET || '';       // coturn: use-auth-sec
 const TURN_USERNAME = process.env.TURN_USERNAME || '';   // or static credentials
 const TURN_CREDENTIAL = process.env.TURN_CREDENTIAL || '';
 const TURN_TTL = parseInt(process.env.TURN_TTL || '21600', 10); // 6h
+
+// Cloudflare Realtime TURN: short-lived credentials generated through its API.
+// Preferred over the TURN_* settings above, which remain as a fallback.
+const CF_TURN_KEY_ID = (process.env.CF_TURN_KEY_ID || '').trim();
+const CF_TURN_API_TOKEN = (process.env.CF_TURN_API_TOKEN || '').trim();
+const CF_TTL = 48 * 3600;                 // seconds, maximum allowed by Cloudflare
+const CF_REFRESH_MS = 12 * 3600 * 1000;   // clients always hold credentials valid for 36h+
+const CF_RETRY_MS = 60 * 1000;
+const CF_TIMEOUT_MS = 5000;
+
 const LOCAL_IP_MATCH = process.env.LOCAL_IP_MATCH !== 'false';
 
 let mode = loadInitialMode();
@@ -72,8 +82,64 @@ function turnCredentials() {
     return null;
 }
 
+let cloudflare = null; // { iceServers, fetchedAt, expiresAt }
+let cloudflareError = null;
+
+function hasCloudflare() {
+    return !!cloudflare && cloudflare.expiresAt > Date.now();
+}
+
+async function fetchCloudflare() {
+    const url = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(CF_TURN_KEY_ID)}/credentials/generate-ice-servers`;
+    const res = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${CF_TURN_API_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttl: CF_TTL }),
+        signal: AbortSignal.timeout(CF_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const { iceServers } = await res.json();
+    // Browsers block port 53, and trying it only slows the connection down
+    const usable = [].concat(iceServers || [])
+        .map(s => ({ ...s, urls: [].concat(s.urls || []).filter(u => !/:53(\?|$)/.test(u)) }))
+        .filter(s => s.urls.length);
+    if (!usable.some(s => s.username && s.credential && s.urls.some(u => /^turns?:/.test(u)))) {
+        throw new Error('response without TURN credentials');
+    }
+    return usable;
+}
+
+// Renews the Cloudflare credentials when needed. Never throws: on failure the
+// previous credentials (while valid) or the TURN_* fallback keep being used.
+// Resolves to true when new credentials were obtained.
+async function refreshTurn() {
+    if (mode !== 'remote' || !CF_TURN_KEY_ID || !CF_TURN_API_TOKEN) return false;
+    if (cloudflare && Date.now() - cloudflare.fetchedAt < CF_REFRESH_MS) return false;
+    try {
+        const fetchedAt = Date.now();
+        cloudflare = { iceServers: await fetchCloudflare(), fetchedAt, expiresAt: fetchedAt + CF_TTL * 1000 };
+        cloudflareError = null;
+        console.log('[turn] Cloudflare credentials renewed');
+        return true;
+    } catch (err) {
+        cloudflareError = err.message;
+        console.warn(`[turn] Cloudflare credentials failed: ${err.message}`);
+        return false;
+    }
+}
+
+// Keeps credentials fresh; onRenew is called so connected clients get the new ones.
+function startTurnRefresh(onRenew) {
+    setInterval(async () => {
+        if (await refreshTurn()) onRenew();
+    }, CF_RETRY_MS).unref();
+}
+
 function getClientConfig() {
     if (mode === 'local') return { mode, iceServers: [] };
+
+    if (hasCloudflare()) return { mode, iceServers: cloudflare.iceServers };
 
     const iceServers = [];
     if (STUN_URLS.length) iceServers.push({ urls: STUN_URLS });
@@ -82,8 +148,18 @@ function getClientConfig() {
     return { mode, iceServers };
 }
 
+// 'cloudflare' | 'static' (TURN_* settings) | null
+function turnProvider() {
+    if (hasCloudflare()) return 'cloudflare';
+    return TURN_URLS.length > 0 && turnCredentials() ? 'static' : null;
+}
+
 function hasTurn() {
-    return TURN_URLS.length > 0 && !!turnCredentials();
+    return turnProvider() !== null;
+}
+
+function turnStatus() {
+    return { turn: hasTurn(), turnProvider: turnProvider(), cloudflareError };
 }
 
 // ── LAN candidate filtering ───────────────────────────────
@@ -172,6 +248,9 @@ module.exports = {
     setMode,
     getClientConfig,
     hasTurn,
+    turnStatus,
+    refreshTurn,
+    startTurnRefresh,
     filterCandidate,
     filterSdp,
     clientIp,

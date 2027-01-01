@@ -35,20 +35,21 @@ app.use('/admin', (req, res, next) => {
 });
 
 app.get('/admin/mode', (req, res) => {
-    res.json({ mode: access.getMode(), turn: access.hasTurn(), broadcaster: !!broadcaster, clients: io.engine.clientsCount });
+    res.json({ mode: access.getMode(), ...access.turnStatus(), broadcaster: !!broadcaster, clients: io.engine.clientsCount });
 });
 
-app.post('/admin/mode/:mode', (req, res) => {
+app.post('/admin/mode/:mode', async (req, res) => {
     try {
         const mode = access.setMode(req.params.mode);
         console.log(`[access] mode changed to "${mode}"`);
+        await access.refreshTurn();
         if (mode === 'remote' && !access.hasTurn()) {
-            console.warn('[access] remote mode without TURN: connections behind CGNAT/4G will fail (set TURN_URLS + TURN_SECRET)');
+            console.warn('[access] remote mode without TURN: connections behind CGNAT/4G will fail (set CF_TURN_KEY_ID + CF_TURN_API_TOKEN or TURN_*)');
         }
         // Every client picks up the new ICE config; the camera drops all current
         // peer connections so nobody keeps a stream negotiated under the old mode.
         io.emit('config', access.getClientConfig());
-        res.json({ mode, turn: access.hasTurn() });
+        res.json({ mode: access.getMode(), ...access.turnStatus() });
     } catch (err) {
         res.status(400).json({ error: err.message });
     }
@@ -144,9 +145,12 @@ io.on('connection', (socket) => {
     });
 });
 
-server.listen(PORT, () => {
+// Connected clients receive renewed credentials; same mode, so no stream is dropped.
+access.startTurnRefresh(() => io.emit('config', access.getClientConfig()));
+
+access.refreshTurn().then(() => server.listen(PORT, () => {
     console.log(`\n🎥 Kamera server running on port ${PORT}`);
     console.log(`   Camera:  http://localhost:${PORT}/camera.html`);
     console.log(`   Viewer:  http://localhost:${PORT}/`);
     console.log(`   Access:  ${access.getMode()}${access.getMode() === 'remote' && !access.hasTurn() ? ' (no TURN configured)' : ''}\n`);
-});
+}));

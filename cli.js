@@ -34,7 +34,13 @@ const req = http.request({ host: '127.0.0.1', port: PORT, ...route }, (res) => {
         const label = data.mode === 'local' ? 'LOCAL (somente mesma rede)' : 'REMOTE (qualquer lugar)';
         console.log(`Modo de acesso: ${label}`);
         if (data.mode === 'remote' && !data.turn) {
-            console.log('Aviso: TURN não configurado (TURN_URLS + TURN_SECRET). Em 4G/CGNAT a conexão pode falhar.');
+            console.log('Aviso: TURN não configurado (CF_TURN_KEY_ID + CF_TURN_API_TOKEN ou TURN_*). Em 4G/CGNAT a conexão pode falhar.');
+        }
+        if (data.mode === 'remote' && data.turn) {
+            console.log(`TURN: ${data.turnProvider === 'cloudflare' ? 'Cloudflare' : 'variáveis TURN_*'}`);
+        }
+        if (data.mode === 'remote' && data.cloudflareError) {
+            console.log(`Aviso: falha ao obter credenciais da Cloudflare (${data.cloudflareError}).`);
         }
         if ('clients' in data) console.log(`Câmera online: ${data.broadcaster ? 'sim' : 'não'} | clientes conectados: ${data.clients}`);
     });
